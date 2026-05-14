@@ -14,7 +14,7 @@ CUDA_VISIBLE_DEVICES=4,5 \
 swift rlhf \
     --rlhf_type grpo \
     --external_plugins ./custom/custom_plugin.py\
-    --reward_funcs format self_verify_reward \
+    --reward_funcs qwen3_format self_verify_reward \
     --attn_impl flash_attn \
     --model $MODEL_NAME \
     --train_type lora \

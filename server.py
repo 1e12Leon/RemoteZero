@@ -12,14 +12,12 @@ from pydantic import BaseModel, Field
 from contextlib import asynccontextmanager
 
 # 引入ms-swift的核心组件
-from swift.llm import (
-    PtEngine, 
+from swift import (
+    TransformersEngine, 
     RequestConfig, 
     InferRequest
 )
 from swift.utils import get_logger
-
-os.environ["CUDA_VISIBLE_DEVICES"] = "0,1,2,3"
 
 # 设置日志
 logger = get_logger()
@@ -50,13 +48,27 @@ class RemoteReasonerWrapper:
     def __init__(self, model_dir: str, adapters: List[str], device_map="auto"):
         self.logger = logger
         self.logger.info(f"正在加载验证模型: {model_dir}")
-        self.engine = PtEngine(
-            model_id_or_path=model_dir,
-            adapters=adapters,
-            model_type=None,
-            max_batch_size=1, # 【关键】强制串行，防止OOM
-            device_map=device_map
-        )
+        engine_kwargs = {
+            'model': model_dir,
+            'model_type': 'qwen3_vl',
+        }
+        if adapters:
+            engine_kwargs['adapters'] = adapters
+        if device_map is not None:
+            engine_kwargs['device_map'] = device_map
+        try:
+            self.engine = TransformersEngine(**engine_kwargs)
+        except TypeError:
+            # 兼容不同版本 ms-swift 的构造参数名
+            fallback_kwargs = {
+                'model_id_or_path': model_dir,
+                'model_type': 'qwen3_vl',
+            }
+            if adapters:
+                fallback_kwargs['adapters'] = adapters
+            if device_map is not None:
+                fallback_kwargs['device_map'] = device_map
+            self.engine = TransformersEngine(**fallback_kwargs)
         self.logger.info("验证模型加载完成。")
 
     def predict(self, request: VerifyRequest) -> VerifyResponse:
@@ -221,13 +233,14 @@ reasoner: Optional[RemoteReasonerWrapper] = None
 # 它会让所有并发请求排队，而不是把服务器冲垮
 inference_lock = asyncio.Lock()
 
-# /disk/deepdata/shared_data/opensource_weights/Qwen2.5-VL/Qwen2.5-VL-7B-Instruct/
+# /file_system/goosefsx/whu/users/ruijie.luo/intern/yaoliang/Data/Models/Qwen3-VL-8B-Instruct
 # /disk/deepdata/dataset/RemoteReason/RemoteReason_VG_7B/v12-20250804-091245/checkpoint-1790-merged
+# /file_system/goosefsx/whu/users/ruijie.luo/intern/yaoliang/Workspace/RemoteZero_Checkpoints/Qwen3-VL/v6-20260205-100434/checkpoint-75-merged
 # /disk/deepdata/workspace/yl_workspace/RemoteZero/Qwen2.5-VL-7B-test/EarthReason/v3-20260109-161944/checkpoint-180-merged/
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global reasoner
-    model_path = os.getenv("MODEL_PATH", "/disk/deepdata/workspace/yl_workspace/RemoteZero/Qwen2.5-VL-SelfEvol/v3-20260116-095156/checkpoint-1000-merged")
+    model_path = os.getenv("MODEL_PATH", "/disk/deepdata/workspace/yl_workspace/RemoteZero/Qwen3-VL-8B-self_dapo/v4-20260314-170542/checkpoint-220-merged")
     adapters = []
     reasoner = RemoteReasonerWrapper(model_dir=model_path, adapters=adapters)
     yield
