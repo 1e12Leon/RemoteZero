@@ -1,3 +1,12 @@
+> **Exploration branch** · For the paper implementation and setup instructions, use
+> [main](https://github.com/1e12Leon/RemoteZero/tree/main).
+>
+> This branch preserves the original development snapshot from `fb2d67e`, including
+> the SAPO recipe, composite verifier, earlier rewards and bundled Swift source.
+> The scripts use machine-specific paths and were developed against different
+> environments. The numbers below are reported in the paper and have not been
+> reproduced with these experimental defaults.
+
 <div align="center">
 
 # RemoteZero: Geospatial Reasoning with Zero Labels
