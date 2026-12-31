@@ -1,21 +1,26 @@
-import ast
+"""Single-region RemoteZero verification, area regularization and optional training traces."""
+
+import base64
 import json
+import math
 import os
 import random
 import re
 import shutil
 import threading
 import uuid
-from dataclasses import dataclass
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import requests
 from PIL import Image, ImageDraw
 
 
 DEFAULT_VERIFIER_URL = "http://127.0.0.1:8000/verify"
+DEFAULT_CROP_EXPAND_RATIO = 0.15
+QWEN_MAX_ASPECT_RATIO = 200
 
 
 def utc_timestamp() -> str:
@@ -39,299 +44,131 @@ def get_rank() -> int:
     return 0
 
 
-def extract_tag_text(text: str, tags: Iterable[str]) -> str:
-    for tag in tags:
-        match = re.search(fr"<{tag}>(.*?)</{tag}>", text, re.DOTALL | re.IGNORECASE)
-        if match:
-            return match.group(1).strip()
-    return ""
-
-
 def split_completion(completion: str) -> Tuple[str, str]:
-    think = extract_tag_text(completion, ("think", "thinking"))
-    answer = extract_tag_text(completion, ("answer",))
-    if not answer:
-        answer = completion.strip()
-    return think, answer
+    """Remove a leading reasoning trace before interpreting the final answer."""
+    text = completion.strip()
+    thought = re.match(r"<(think|thinking)>(.*?)</\1>", text, re.DOTALL | re.IGNORECASE)
+    if thought:
+        text = text[thought.end():].strip()
+    answer = re.fullmatch(r"<answer>(.*?)</answer>", text, re.DOTALL | re.IGNORECASE)
+    return (thought[2].strip() if thought else "", answer[1].strip() if answer else text)
 
 
-def extract_bboxes(completion: str) -> List[List[int]]:
-    """Extract 0-1000 bbox coordinates from a RemoteZero completion."""
-    _, answer_text = split_completion(completion)
-    if not answer_text or answer_text.strip() == "[]":
-        return []
+def extract_bboxes(completion: str) -> List[List[float]]:
+    """Accept one [x1, y1, x2, y2] or [[x1, y1, x2, y2]] in [0, 1000]."""
+    _, answer = split_completion(completion)
+    return _parse_answer(answer)
 
+
+def _parse_answer(answer: str) -> List[List[float]]:
     try:
-        parsed = ast.literal_eval(answer_text)
-        if isinstance(parsed, list):
-            if not parsed:
-                return []
-            if isinstance(parsed[0], (int, float)) and len(parsed) >= 4:
-                return [[int(float(coord)) for coord in parsed[:4]]]
-            if isinstance(parsed[0], list):
-                bboxes = []
-                for bbox in parsed:
-                    if isinstance(bbox, list) and len(bbox) >= 4:
-                        try:
-                            bboxes.append([int(float(coord)) for coord in bbox[:4]])
-                        except (TypeError, ValueError):
-                            continue
-                return bboxes
-    except (SyntaxError, ValueError, TypeError):
-        pass
-
-    pattern = r"\[?\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]?"
-    bboxes = []
-    for match in re.findall(pattern, answer_text):
-        try:
-            bboxes.append([int(float(coord)) for coord in match])
-        except (TypeError, ValueError):
-            continue
-    return bboxes
+        box = json.loads(answer)
+    except (ValueError, RecursionError):
+        return []
+    if isinstance(box, list) and len(box) == 1:
+        box = box[0]
+    if not isinstance(box, list) or len(box) != 4:
+        return []
+    if not all(type(v) in (int, float) and 0 <= v <= 1000 for v in box):
+        return []
+    x1, y1, x2, y2 = box
+    return [box] if x1 < x2 and y1 < y2 else []
 
 
 def create_verify_prompt(user_query: str) -> str:
     return (
-        f"User Query: {user_query}\n\n"
-        "Objective Verification: Does the provided image accurately show "
-        "the object or scene described in the User Query above?\n\n"
-        "Please analyze objectively and output your answer strictly as:\n"
-        "<think>Your reasoning here</think>\n"
-        "<answer>Yes</answer> or <answer>No</answer>"
+        f"User query: {user_query}\n\n"
+        "Does the region shown in this image satisfy the user query? "
+        "Answer only Yes or No."
     )
-
-
-def parse_reward_from_response(verification_text: str, api_reward: float) -> float:
-    if 0.0 <= api_reward <= 1.0 and api_reward != 0.0:
-        return api_reward
-
-    answer_match = re.search(r"<answer>(.*?)</answer>", verification_text, re.DOTALL | re.IGNORECASE)
-    if answer_match:
-        answer_text = answer_match.group(1).strip().lower()
-        if answer_text == "yes":
-            return 1.0
-        if answer_text == "no":
-            return 0.0
-
-    text_lower = verification_text.lower()
-    if "yes" in text_lower and "no" not in text_lower:
-        return 1.0
-    if "no" in text_lower and "yes" not in text_lower:
-        return 0.0
-
-    positive_keywords = [
-        "yes", "correct", "accurate", "matches", "does show",
-        "good", "valid", "true", "right", "positive", "affirmative"
-    ]
-    negative_keywords = [
-        "no", "incorrect", "inaccurate", "does not", "doesn't",
-        "not show", "wrong", "invalid", "false", "negative"
-    ]
-    pos_count = sum(1 for word in positive_keywords if word in text_lower)
-    neg_count = sum(1 for word in negative_keywords if word in text_lower)
-    if pos_count > neg_count:
-        return 0.8
-    if neg_count > pos_count:
-        return 0.2
-    return 0.0
-
-
-def _image_path_from_value(value: Any) -> str:
-    if value is None:
-        return ""
-    if isinstance(value, str):
-        return value
-    if isinstance(value, dict):
-        for key in ("path", "image_path", "img_path", "image"):
-            candidate = value.get(key)
-            if isinstance(candidate, str):
-                return candidate
-        return ""
-    if isinstance(value, (list, tuple)) and value:
-        return _image_path_from_value(value[0])
-    return ""
 
 
 def extract_image_path(row: Dict[str, Any]) -> str:
     for key in ("raw_image", "image_path", "img_path", "image", "images"):
-        path = _image_path_from_value(row.get(key))
-        if path:
-            return path
-    return ""
-
-
-def _message_content_to_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict):
-                if item.get("type") == "text" and item.get("text"):
-                    parts.append(str(item["text"]))
-                elif isinstance(item.get("content"), str):
-                    parts.append(item["content"])
-        return "\n".join(parts).strip()
+        image = row.get(key)
+        if isinstance(image, (list, tuple)):
+            if len(image) > 1:
+                raise ValueError("RemoteZero expects one image per query")
+            image = image[0] if image else None
+        if isinstance(image, dict):
+            image = image.get("path")
+        if isinstance(image, (str, Path)) and image:
+            return str(image)
     return ""
 
 
 def extract_query(row: Dict[str, Any]) -> str:
-    for key in ("query", "prompt", "text", "input", "instruction", "question", "problem"):
-        value = row.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-
-    messages = row.get("messages")
-    if isinstance(messages, list):
-        for message in reversed(messages):
-            if isinstance(message, dict) and message.get("role") == "user":
-                content = _message_content_to_text(message.get("content"))
-                if content:
-                    return content
-    return ""
-
-
-def rows_from_batched_kwargs(kwargs: Dict[str, Any], size: int) -> List[Dict[str, Any]]:
-    rows = []
-    for index in range(size):
-        row = {}
-        for key, value in kwargs.items():
-            if key == "trainer_state":
-                continue
-            if isinstance(value, (list, tuple)) and len(value) > index:
-                row[key] = value[index]
-            else:
-                row[key] = value
-        rows.append(row)
-    return rows
+    query = row.get("query")
+    if not isinstance(query, str) or not query.strip():
+        for message in reversed(row.get("messages") or []):
+            if message.get("role") == "user":
+                query = message.get("content")
+                if isinstance(query, list):
+                    query = "\n".join(part["text"] for part in query if part.get("type") == "text")
+                break
+    return query.replace("<image>", "").strip() if isinstance(query, str) else ""
 
 
 def bbox_1000_to_pixel(
-    bbox: List[int],
+    bbox: List[float],
     img_w: int,
     img_h: int,
-    expand_ratio: float = 0.1,
+    expand_ratio: float = DEFAULT_CROP_EXPAND_RATIO,
 ) -> List[int]:
-    n_x1, n_y1, n_x2, n_y2 = bbox[:4]
-    n_x1 = max(0, min(1000, n_x1))
-    n_y1 = max(0, min(1000, n_y1))
-    n_x2 = max(0, min(1000, n_x2))
-    n_y2 = max(0, min(1000, n_y2))
-
-    real_x1 = (n_x1 / 1000.0) * img_w
-    real_y1 = (n_y1 / 1000.0) * img_h
-    real_x2 = (n_x2 / 1000.0) * img_w
-    real_y2 = (n_y2 / 1000.0) * img_h
-
-    x1, x2 = min(real_x1, real_x2), max(real_x1, real_x2)
-    y1, y2 = min(real_y1, real_y2), max(real_y1, real_y2)
-    box_w = x2 - x1
-    box_h = y2 - y1
-    pad_x = box_w * expand_ratio
-    pad_y = box_h * expand_ratio
-
+    """Pad each side, clip to the image and round outward for PIL's half-open crop."""
+    x1, y1, x2, y2 = bbox
+    dx = (x2 - x1) * expand_ratio
+    dy = (y2 - y1) * expand_ratio
     return [
-        int(max(0, x1 - pad_x)),
-        int(max(0, y1 - pad_y)),
-        int(min(img_w, x2 + pad_x)),
-        int(min(img_h, y2 + pad_y)),
+        math.floor(max(0, x1 - dx) * img_w / 1000),
+        math.floor(max(0, y1 - dy) * img_h / 1000),
+        math.ceil(min(1000, x2 + dx) * img_w / 1000),
+        math.ceil(min(1000, y2 + dy) * img_h / 1000),
     ]
 
 
 def crop_image(
     image_path: str,
-    bbox_list: List[List[int]],
-    expand_ratio: float = 0.1,
-    min_pixel_size: int = 10,
+    bbox_list: List[List[float]],
+    expand_ratio: float = DEFAULT_CROP_EXPAND_RATIO,
 ) -> Tuple[Image.Image, List[Dict[str, Any]]]:
-    img = Image.open(image_path).convert("RGB")
-    img_w, img_h = img.size
-    cropped_items = []
+    with Image.open(image_path) as source:
+        image = source.convert("RGB")
+    crops = []
     for bbox in bbox_list:
-        if len(bbox) != 4:
-            continue
-        pixel_bbox = bbox_1000_to_pixel(bbox, img_w, img_h, expand_ratio)
-        x1, y1, x2, y2 = pixel_bbox
-        if x2 - x1 > min_pixel_size and y2 - y1 > min_pixel_size:
-            cropped_items.append({
-                "pred_bbox_1000": [int(v) for v in bbox[:4]],
-                "pixel_bbox": pixel_bbox,
-                "image": img.crop((x1, y1, x2, y2)),
-            })
-    return img, cropped_items
-
-
-@dataclass
-class VerifyResult:
-    verify_score: float
-    verification_reasoning: str
-    verify_prompt: str
-    error: str = ""
+        crop_box = bbox_1000_to_pixel(bbox, *image.size, expand_ratio)
+        crops.append({
+            "pred_bbox_1000": bbox,
+            "pixel_bbox": crop_box,
+            "image": image.crop(crop_box),
+        })
+    return image, crops
 
 
 class VerifierClient:
-    def __init__(
-        self,
-        verifier_url: str = DEFAULT_VERIFIER_URL,
-        timeout: int = 120,
-        temp_dir: str = "/tmp/self_verify_images",
-        session: Optional[requests.Session] = None,
-    ) -> None:
+    """Send lossless crop bytes to the verifier. Service failures are not training labels."""
+
+    def __init__(self, verifier_url: str, timeout: int, session: Optional[requests.Session] = None):
         self.verifier_url = verifier_url
         self.timeout = timeout
-        self.temp_dir = temp_dir
         self.session = session or requests.Session()
-        os.makedirs(self.temp_dir, exist_ok=True)
 
-    def _save_temp_image(self, image: Image.Image, sample_idx: Any, bbox_idx: Any) -> str:
-        filename = f"sample_{sample_idx}_bbox_{bbox_idx}_{uuid.uuid4().hex[:8]}.jpg"
-        filepath = os.path.join(self.temp_dir, filename)
-        image.save(filepath, format="JPEG", quality=90)
-        return filepath
-
-    def verify(self, image: Image.Image, user_query: str, sample_idx: Any, bbox_idx: Any) -> VerifyResult:
-        verify_prompt = create_verify_prompt(user_query)
-        temp_image_path = ""
-        try:
-            temp_image_path = self._save_temp_image(image, sample_idx, bbox_idx)
-            payload = {
-                "messages": [{"role": "user", "content": verify_prompt}],
-                "image_path": temp_image_path,
-                "completion": "",
-                "temperature": 0.0,
-            }
-            response = self.session.post(self.verifier_url, json=payload, timeout=self.timeout)
-            if response.status_code != 200:
-                try:
-                    os.remove(temp_image_path)
-                except OSError:
-                    pass
-                return VerifyResult(
-                    verify_score=0.0,
-                    verification_reasoning="",
-                    verify_prompt=verify_prompt,
-                    error=f"Verifier HTTP {response.status_code}: {response.text}",
-                )
-            result = response.json()
-            verification_text = result.get("verification_reasoning", "") or result.get("verification_text", "")
-            api_reward = float(result.get("reward", 0.0))
-            return VerifyResult(
-                verify_score=parse_reward_from_response(verification_text, api_reward),
-                verification_reasoning=verification_text,
-                verify_prompt=verify_prompt,
-            )
-        except requests.exceptions.Timeout:
-            return VerifyResult(0.0, "", verify_prompt, "Verifier request timed out")
-        except requests.exceptions.ConnectionError:
-            return VerifyResult(0.0, "", verify_prompt, "Cannot connect to verifier service")
-        except Exception as exc:
-            return VerifyResult(0.0, "", verify_prompt, f"Verifier error: {exc}")
-        finally:
-            if temp_image_path:
-                try:
-                    os.remove(temp_image_path)
-                except OSError:
-                    pass
+    def verify(self, image: Image.Image, query: str) -> Tuple[float, str]:
+        buffer = BytesIO()
+        image.save(buffer, format="PNG")
+        payload = {"image_base64": base64.b64encode(buffer.getvalue()).decode("ascii"), "query": query}
+        response = self.session.post(self.verifier_url, json=payload, timeout=self.timeout)
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict) or result.get("error") or result.get("finish_reason") == "error":
+            raise ValueError("Verifier returned an error response")
+        score = result.get("reward")
+        if type(score) not in (int, float) or not 0 <= score <= 1:
+            raise ValueError("Expected a numeric verifier probability in [0, 1]")
+        answer = result.get("verification_reasoning")
+        if not isinstance(answer, str):
+            raise ValueError("Expected verifier response field 'verification_reasoning' to be a string")
+        return float(score), answer
 
 
 class TraceWriter:
@@ -366,16 +203,16 @@ class TraceWriter:
         draw = ImageDraw.Draw(overlay)
         for idx, bbox in enumerate(bboxes):
             x1, y1, x2, y2 = bbox
-            draw.rectangle((x1, y1, x2, y2), outline=(255, 64, 64), width=4)
+            draw.rectangle((x1, y1, x2 - 1, y2 - 1), outline=(255, 64, 64), width=4)
             draw.text((x1 + 4, max(0, y1 - 16)), f"bbox {idx}", fill=(255, 64, 64))
         overlay.save(out_path, format="JPEG", quality=92)
         return str(out_path)
 
     def save_crop(self, image: Image.Image, sample_id: Any, bbox_idx: Any) -> str:
         safe_sample = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(sample_id))
-        filename = f"{self.run_id}_{safe_sample}_bbox_{bbox_idx}_{uuid.uuid4().hex[:8]}.jpg"
+        filename = f"{self.run_id}_{safe_sample}_bbox_{bbox_idx}_{uuid.uuid4().hex[:8]}.png"
         out_path = self.crop_dir / filename
-        image.save(out_path, format="JPEG", quality=92)
+        image.save(out_path, format="PNG")
         return str(out_path)
 
     def append(self, record: Dict[str, Any]) -> None:
@@ -417,68 +254,36 @@ class TraceSampler:
         return True
 
 
+def _setting(value: Optional[float], name: str, default: float) -> float:
+    result = float(value if value is not None else os.getenv(name, default))
+    if not math.isfinite(result) or result < 0:
+        raise ValueError(f"{name} must be finite and nonnegative")
+    return result
+
+
 class RemoteZeroTraceProcessor:
     def __init__(
         self,
-        verifier_url: str = DEFAULT_VERIFIER_URL,
+        verifier_url: Optional[str] = None,
         timeout: int = 120,
-        temp_dir: str = "/tmp/self_verify_images",
-        area_penalty_weight: float = 0.5,
-        area_penalty_threshold: float = 0.2,
+        temp_dir: Optional[str] = None,
+        area_penalty_weight: Optional[float] = None,
+        area_penalty_threshold: Optional[float] = None,
         trace_writer: Optional[TraceWriter] = None,
         session: Optional[requests.Session] = None,
+        crop_expand_ratio: Optional[float] = None,
     ) -> None:
-        self.area_penalty_weight = area_penalty_weight
-        self.area_penalty_threshold = area_penalty_threshold
+        # temp_dir is accepted for callers of the original trace API. Crops stay in memory.
+        self.area_penalty_weight = _setting(area_penalty_weight, "REMOTEZERO_AREA_WEIGHT", 0.5)
+        self.area_penalty_threshold = _setting(area_penalty_threshold, "REMOTEZERO_AREA_THRESHOLD", 0.2)
+        if self.area_penalty_threshold > 1:
+            raise ValueError("REMOTEZERO_AREA_THRESHOLD must be in [0, 1]")
+        self.crop_expand_ratio = _setting(
+            crop_expand_ratio, "REMOTEZERO_CROP_EXPAND_RATIO", DEFAULT_CROP_EXPAND_RATIO
+        )
         self.trace_writer = trace_writer
-        self.verifier = VerifierClient(verifier_url, timeout, temp_dir, session=session)
-
-    def _base_record(self, sample_id: Any, image_path: str, query: str, completion: str) -> Dict[str, Any]:
-        think, answer = split_completion(completion)
-        return {
-            "run_id": self.trace_writer.run_id if self.trace_writer else "",
-            "sample_id": sample_id,
-            "image_path": image_path,
-            "query": query,
-            "completion": completion,
-            "think": think,
-            "answer": answer,
-            "pred_bboxes_1000": [],
-            "pixel_bboxes": [],
-            "crop_paths": [],
-            "original_path": "",
-            "overlay_path": "",
-            "verify_prompt": [],
-            "verification_reasoning": [],
-            "verify_score": [],
-            "area_ratio": [],
-            "area_penalty": [],
-            "bbox_reward": [],
-            "final_reward": 0.0,
-            "timestamp": utc_timestamp(),
-            "error": "",
-        }
-
-    def _write_trace_assets(self, record: Dict[str, Any], image: Image.Image, verify_items: List[Dict[str, Any]]) -> None:
-        if not self.trace_writer:
-            return
-        sample_id = record["sample_id"]
-        try:
-            record["original_path"] = self.trace_writer.save_original(record["image_path"], sample_id)
-        except Exception as exc:
-            record["error"] = (record["error"] + f"; original save error: {exc}").strip("; ")
-        if record["pixel_bboxes"]:
-            try:
-                record["overlay_path"] = self.trace_writer.save_overlay(image, record["pixel_bboxes"], sample_id)
-            except Exception as exc:
-                record["error"] = (record["error"] + f"; overlay save error: {exc}").strip("; ")
-        for idx, item in enumerate(verify_items):
-            try:
-                record["crop_paths"].append(self.trace_writer.save_crop(item["image"], sample_id, item.get("bbox_idx", idx)))
-            except Exception as exc:
-                record["crop_paths"].append("")
-                record["error"] = (record["error"] + f"; crop save error: {exc}").strip("; ")
-        self.trace_writer.append(record)
+        url = verifier_url or os.getenv("REMOTEZERO_VERIFIER_URL", DEFAULT_VERIFIER_URL)
+        self.verifier = VerifierClient(url, timeout, session)
 
     def process_sample(
         self,
@@ -488,89 +293,83 @@ class RemoteZeroTraceProcessor:
         sample_id: Any,
         write_trace: bool = False,
     ) -> Tuple[float, Dict[str, Any]]:
-        record = self._base_record(sample_id, image_path, query, completion)
+        if not query or not image_path:
+            raise ValueError(f"Sample {sample_id} requires an image path and a query")
+        if not Path(image_path).is_file():
+            raise FileNotFoundError(image_path)
+        think, answer = split_completion(completion)
+        boxes = _parse_answer(answer)
+        record = {
+            "run_id": self.trace_writer.run_id if self.trace_writer else "",
+            "sample_id": sample_id,
+            "image_path": str(image_path),
+            "query": query,
+            "completion": completion,
+            "think": think,
+            "answer": answer,
+            "pred_bboxes_1000": boxes,
+            "pixel_bboxes": [],
+            "pred_pixel_bboxes": [],
+            "crop_paths": [],
+            "original_path": "",
+            "overlay_path": "",
+            "verify_prompt": [],
+            "verification_reasoning": [],
+            "verify_score": [],
+            "area_ratio": [],
+            "area_penalty": [],
+            "bbox_reward": [],
+            "final_reward": None,
+            "timestamp": utc_timestamp(),
+            "error": "",
+        }
+        writer = self.trace_writer if write_trace else None
 
-        if not image_path or not os.path.exists(image_path):
-            record["error"] = f"Image file not found: {image_path}"
-            if write_trace and self.trace_writer:
-                self.trace_writer.append(record)
-            return 0.0, record
-        if not query:
-            record["error"] = "Query is empty"
-            if write_trace and self.trace_writer:
-                self.trace_writer.append(record)
-            return 0.0, record
+        def invalid_prediction(reason: str) -> Tuple[float, Dict[str, Any]]:
+            # The paper defines the objective for one valid region only. Assign its
+            # lower bound to invalid generations so they cannot beat a valid box.
+            reward = -self.area_penalty_weight * (1 - self.area_penalty_threshold)
+            record.update(final_reward=reward, error=reason)
+            if writer:
+                writer.append(record)
+            return reward, record
 
+        if not boxes:
+            return invalid_prediction("Expected one valid bounding box")
+
+        image, crops = crop_image(image_path, boxes, self.crop_expand_ratio)
+        crop = crops[0]
+        short_side, long_side = sorted(crop["image"].size)
+        if short_side == 0 or long_side > QWEN_MAX_ASPECT_RATIO * short_side:
+            return invalid_prediction("Crop dimensions are unsupported by the Qwen image processor")
+        # Compute area in the original normalized coordinate system. Padding and
+        # pixel rounding affect the verifier input only (Eqs. 5, 7 and 9).
+        x1, y1, x2, y2 = boxes[0]
+        ratio = (x2 - x1) * (y2 - y1) / 1_000_000
+        penalty = self.area_penalty_weight * max(0.0, ratio - self.area_penalty_threshold)
+        record.update(
+            pixel_bboxes=[crop["pixel_bbox"]],
+            pred_pixel_bboxes=[bbox_1000_to_pixel(boxes[0], *image.size, 0)],
+            verify_prompt=[create_verify_prompt(query)],
+            area_ratio=[ratio],
+            area_penalty=[penalty],
+        )
+        if writer:
+            record["original_path"] = writer.save_original(image_path, sample_id)
+            record["overlay_path"] = writer.save_overlay(image, record["pred_pixel_bboxes"], sample_id)
+            record["crop_paths"] = [writer.save_crop(crop["image"], sample_id, 0)]
         try:
-            image = Image.open(image_path).convert("RGB")
-            img_w, img_h = image.size
-            img_area = float(img_w * img_h)
-        except Exception as exc:
-            record["error"] = f"Cannot open image: {exc}"
-            if write_trace and self.trace_writer:
-                self.trace_writer.append(record)
-            return 0.0, record
+            score, decision = self.verifier.verify(crop["image"], query)
+        except (requests.RequestException, ValueError) as exc:
+            if writer:
+                record["error"] = str(exc)
+                writer.append(record)
+            raise RuntimeError(f"Verifier failure for sample {sample_id}: {exc}") from exc
 
-        bbox_list = extract_bboxes(completion)
-        record["pred_bboxes_1000"] = bbox_list
-
-        verify_items: List[Dict[str, Any]] = []
-        if not bbox_list:
-            verify_items = [{"image": image.copy(), "pixel_bbox": [0, 0, img_w, img_h], "bbox_idx": 999}]
-            verify_result = self.verifier.verify(image, query, sample_id, 999)
-            final_reward = 1.0 - verify_result.verify_score
-            record["pixel_bboxes"] = [[0, 0, img_w, img_h]]
-            record["verify_prompt"].append(verify_result.verify_prompt)
-            record["verification_reasoning"].append(verify_result.verification_reasoning)
-            record["verify_score"].append(verify_result.verify_score)
-            record["area_ratio"].append(1.0)
-            record["area_penalty"].append(0.0)
-            record["bbox_reward"].append(final_reward)
-            record["final_reward"] = final_reward
-            if verify_result.error:
-                record["error"] = verify_result.error
-            if write_trace:
-                self._write_trace_assets(record, image, verify_items)
-            return final_reward, record
-
-        try:
-            image, cropped_items = crop_image(image_path, bbox_list)
-        except Exception as exc:
-            record["error"] = f"Image crop failed: {exc}"
-            if write_trace and self.trace_writer:
-                self.trace_writer.append(record)
-            return 0.0, record
-
-        if not cropped_items:
-            record["error"] = "No valid crop from predicted bboxes"
-            if write_trace:
-                self._write_trace_assets(record, image, [])
-            return 0.0, record
-
-        bbox_rewards = []
-        for bbox_idx, item in enumerate(cropped_items):
-            pixel_bbox = item["pixel_bbox"]
-            verify_items.append({"image": item["image"], "pixel_bbox": pixel_bbox, "bbox_idx": bbox_idx})
-            verify_result = self.verifier.verify(item["image"], query, sample_id, bbox_idx)
-            x1, y1, x2, y2 = pixel_bbox
-            bbox_area = float(max(0, x2 - x1) * max(0, y2 - y1))
-            area_ratio = bbox_area / (img_area + 1e-6)
-            penalty = self.area_penalty_weight * max(0.0, area_ratio - self.area_penalty_threshold)
-            bbox_reward = max(0.0, verify_result.verify_score - penalty)
-            bbox_rewards.append(bbox_reward)
-
-            record["pixel_bboxes"].append(pixel_bbox)
-            record["verify_prompt"].append(verify_result.verify_prompt)
-            record["verification_reasoning"].append(verify_result.verification_reasoning)
-            record["verify_score"].append(verify_result.verify_score)
-            record["area_ratio"].append(area_ratio)
-            record["area_penalty"].append(penalty)
-            record["bbox_reward"].append(bbox_reward)
-            if verify_result.error:
-                record["error"] = (record["error"] + f"; bbox {bbox_idx}: {verify_result.error}").strip("; ")
-
-        final_reward = max(bbox_rewards) if bbox_rewards else 0.0
-        record["final_reward"] = final_reward
-        if write_trace:
-            self._write_trace_assets(record, image, verify_items)
-        return final_reward, record
+        reward = score - penalty
+        record.update(
+            verification_reasoning=[decision], verify_score=[score], bbox_reward=[reward], final_reward=reward
+        )
+        if writer:
+            writer.append(record)
+        return reward, record

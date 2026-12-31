@@ -3,204 +3,168 @@
 # RemoteZero: Geospatial Reasoning with Zero Labels
 
 [Liang Yao (姚亮)](https://multimodality.group/author/%E5%A7%9A%E4%BA%AE/)
-<sup>1</sup>,
+<sup>1,2</sup>,
 [Fan Liu (刘凡)](https://multimodality.group/author/%E5%88%98%E5%87%A1/)
-<sup>1,✉</sup>,
-Shengxiang Xu<sup>2</sup>,
+<sup>1,2,✉</sup>,
+Shengxiang Xu<sup>3</sup>,
 [Chuanyi Zhang (张传一)](https://ai.hhu.edu.cn/2023/0809/c17670a264073/page.htm)
 <sup>1</sup>,
 Rui Min<sup>1</sup>,
 [Shimin Di (邸世民)](https://cs.seu.edu.cn/shimindi/main.htm)
-<sup>2</sup>,
-Yuhui Zheng (郑钰辉)<sup>1</sup>
+<sup>3</sup>,
+Yuhui Zheng (郑钰辉)<sup>4</sup>
 
-<sup>1</sup>Hohai University &nbsp;&nbsp; <sup>2</sup>Southeast University
+<sup>1</sup>Hohai University &nbsp;&nbsp; <sup>2</sup>Key Laboratory of Water Big Data Technology of Ministry of Water Resources<br>
+<sup>3</sup>Southeast University &nbsp;&nbsp; <sup>4</sup>Nanjing University of Posts and Telecommunications
 
-<sup>*</sup>Equal contribution &nbsp;&nbsp; <sup>✉</sup>Corresponding author
-
+<sup>✉</sup>Corresponding author
 
 </div>
 
-## Overview
+[中文说明](README_CN.md) · [Exploratory implementations](https://github.com/1e12Leon/RemoteZero/tree/experiments)
 
-Geospatial reasoning asks a model to locate regions that satisfy an implicit, functional request in an Earth observation image. Unlike ordinary object detection, the query may not name a visual category directly; the model must jointly interpret the user intent, spatial constraints, and scene evidence.
+RemoteZero learns to locate a region in an Earth observation image using only the image and a user query. For example, a question about emergency evacuation may require finding a helipad without naming it. A policy proposes a box, a frozen verifier scores the crop against the query, and GRPO updates the policy.
 
-RemoteZero is a label-free reinforcement learning framework for this setting. It replaces the usual reward computed from human-annotated boxes with semantic verification by a multimodal large language model (MLLM). A policy generates a candidate region, the region is cropped with local context, and a verifier scores whether the crop satisfies the query. The resulting intrinsic reward is used for GRPO optimization without coordinate labels or human-written reasoning traces.
-
-The framework also supports iterative self-evolution: after an initial round, a frozen copy of the previous policy becomes the verifier for the next round. This lets the system continue improving as the pool of unlabeled Earth observation queries grows.
-
-## Method
-
-For an image `I` and query `Q`, RemoteZero runs the following Generate-Crop-Verify loop:
-
-1. The policy MLLM generates a reasoning trace and one or more candidate boxes `b = [x1, y1, x2, y2]` in normalized `[0, 1000]` coordinates.
-2. Each candidate box is converted to a local image crop. The implementation adds a small margin so that nearby roads, terrain, and other contextual cues remain visible.
-3. A verifier MLLM estimates the probability that the crop is semantically compatible with `Q`.
-4. The verification score is regularized with an area penalty and used as the intrinsic reward for GRPO.
-
-The reward described in the paper is:
-
-```text
-r(b, Q) = max(0, s(V(T(I, b), Q))
-              - lambda * max(0, Area(b) / Area(I) - tau))
-```
-
-Here `s` is the verifier score, `T` is padded cropping, `lambda` controls the area penalty, and `tau` is the acceptable area ratio. The default standard implementation uses a 10% crop expansion, an area-penalty weight of `0.5`, and an area threshold of `0.2`; these values can be changed in the reward plugin or through the Composite variant's environment variables.
-
-## Repository structure
-
-- `server.py`: single-image verifier service at `POST /verify`.
-- `server_composite.py`: optional verifier service at `POST /verify_batch` for the composite full-image/highlighted-crop view.
-- `custom/custom_plugin.py`: standard `self_verify_reward` and output-format reward.
-- `custom/custom_plugin_composite.py`: optional `composite_self_verify_reward` implementation.
-- `custom/remotezero_trace.py`: crop, verification, reward, and trace utilities.
-- `RemoteZero_DAPO.sh`: Qwen3-VL GRPO training recipe; the current script uses the SAPO loss option.
-- `RemoteZero_SelfEvolution.sh`: standard iterative self-evolution recipe.
-- `RemoteZero_CompositeSelfEvolution.sh`: composite-view self-evolution recipe.
-- `scripts/visualize_remotezero_trace.py`: visualize saved training traces.
-
-Checkpoints and datasets are not included in this repository.
+This branch implements the objective in equations (5)–(9), the training settings in §4.1 and the 15% padding configuration in Table 3. The [experiments branch](https://github.com/1e12Leon/RemoteZero/tree/experiments) preserves the earlier SAPO and composite-view recipes. Datasets and trained weights are not included.
 
 ## Installation
 
-The code is built on [ms-swift](https://github.com/modelscope/ms-swift) and uses PyTorch, Transformers, PEFT/LoRA, FastAPI, and PIL. Create an environment with Python 3.10 and install a PyTorch build compatible with your CUDA version first.
+Use a clean Linux environment for distributed training. Install matching CUDA builds of PyTorch and torchvision first, for example torch 2.8.0 and torchvision 0.23.0. Then install the [ms-swift 4.3.2](https://pypi.org/project/ms-swift/4.3.2/) training stack and the verifier dependencies.
 
-```shell
+```bash
 git clone https://github.com/1e12Leon/RemoteZero.git
 cd RemoteZero
-
-conda create -n remotezero python=3.10 -y
+conda create -n remotezero python=3.12 -y
 conda activate remotezero
-
-# Install a CUDA-compatible PyTorch build for your machine first.
-# Then install RemoteZero and its ms-swift dependencies.
-pip install -e .
+# Install torch and torchvision for your CUDA runtime here.
+python -m pip install -r requirements.txt
 ```
 
-The training scripts use DeepSpeed ZeRO-2. Install DeepSpeed if it is not already available:
+Use a fresh environment if you previously installed an editable copy of the bundled Swift fork. The launcher uses `python3 -m swift.cli.main` from the active environment. Set `PYTHON` if your interpreter has a different name.
 
-```shell
-pip install deepspeed
+## Data
+
+Use a JSON array or a JSONL file with **one image and one user query per record**. Paths are absolute or relative to the dataset file. A training record in `data/train.jsonl` can look like this.
+
+```json
+{"images":["images/001.jpg"],"messages":[{"role":"user","content":"<image>Where could an emergency helicopter land?"}]}
 ```
 
-`RemoteZero_SelfEvolution.sh` and `RemoteZero_CompositeSelfEvolution.sh` default to `flash_attn`; replace `--attn_impl flash_attn` with `--attn_impl sdpa` if FlashAttention is unavailable.
+The launcher also accepts `image_path` and `query`. It writes a clean `queries.jsonl` containing the image path and the user query. It excludes assistant answers, target coordinates, masks and other annotations. Use the training split only. Each eight-device rollout needs 12 distinct dataset entries. The sampler skips the incomplete final group after shuffling. Swift resamples overlong prompts with `truncation_strategy=delete`.
 
-## Data preparation
+## Training and self-evolution
 
-The paper uses:
+Preview all commands without a dataset, GPU or model download.
 
-- **EarthReason** for implicit geospatial reasoning.
-- **DIOR-RSVG** for visual grounding.
-- **RRSIS-D** for referring expression segmentation.
+```bash
+bash RemoteZero_SelfEvolution.sh --dataset data/train.jsonl --dry-run
+```
 
-For training, prepare the EarthReason/RemoteZero JSON files and make sure every image path is readable by both the training process and the verifier service. The reward plugin recognizes common image fields such as `raw_image`, `image_path`, `img_path`, `image`, and `images`, and common query fields such as `query`, `prompt`, `text`, `instruction`, and `question`.
+Start the full run on a single host.
 
-The model output should follow this structure:
+```bash
+bash RemoteZero_SelfEvolution.sh --dataset data/train.jsonl \
+    --output-dir outputs/remotezero --policy-devices 0,1,2,3,4,5,6,7
+```
+
+- **Round 0** initializes the policy from `Qwen/Qwen3-VL-8B-Instruct` and uses an independent frozen copy as the default external verifier (§4.3). Supply local paths or Hugging Face model IDs with `--model` and `--external-verifier`. To select the 72B verifier associated with 65.05% in Table 4, pass `--external-verifier Qwen/Qwen2.5-VL-72B-Instruct` and allocate sufficient verifier memory.
+- **Rounds 1–6** load the preceding merged checkpoint into both the trainable policy and a separate, frozen verifier. The launcher checks the verifier's reported model path before training, stops the service after the round, and merges the final LoRA adapter. The final policy is in `outputs/remotezero/round-6/merged`.
+- By default the policy uses `CUDA_VISIBLE_DEVICES` or devices 0–7. The verifier shares the first policy GPU. Reserve enough memory for both models or set `--verifier-devices` to an independent device list. The launcher manages its own loopback server on port 8000. Use `--port` to change it.
+- To run only initialization, use `--last-round 0`. To continue after a successful merge, use the same output directory with `--start-round 1 --last-round 6`. Existing round directories are protected from overwrites. Move an incomplete round directory aside before retrying it.
+- For the fixed-data study use the same training file throughout. To run a growing pool as in Fig. 4, supply cumulative files of 100, 200, 400, 800, 1600 and 3200 queries in separate invocations with `--start-round k --last-round k` for each corresponding self-evolution round. The exact sampled subsets are unavailable.
+
+| Setting | Value |
+| --- | --- |
+| Policy optimization | GRPO, LoRA, bf16, DeepSpeed ZeRO-2 |
+| Epochs per stage / learning rate | 10 / 5e-6 |
+| Per-device batch / gradient accumulation | 6 / 8 |
+| Generations per query / temperature | 4 / 0.9 |
+| Sequence budget / image pixel cap | 2048 tokens / 802,816 pixels |
+
+**Implementation choices.** The paper gives a total sequence limit. Swift treats `max_length` as a prompt limit in GRPO, so the launcher budgets 1536 prompt tokens including the image and 512 completion tokens. It uses LoRA rank 8 and alpha 16 on language linear layers, a frozen vision backbone and projector, and the system instruction in [prompt.txt](prompt.txt). These details and the verifier GPU placement are implementation choices where the paper does not specify a value.
+
+## Reward
+
+The policy returns a short explanation and a single region.
 
 ```text
-<think>Reason about the query and the image.</think>
-<answer>[[x1, y1, x2, y2]]</answer>
+<think>The marked landing pad is clear of nearby buildings.</think>
+<answer>[250,250,750,750]</answer>
 ```
 
-`<thinking>...</thinking>` is also accepted. Coordinates are normalized to `[0, 1000]`; `[]` can be used when no candidate box is predicted. The parser also accepts a single box written as `[x1, y1, x2, y2]`.
+Coordinates are XYXY in [0, 1000], normalized separately by image width and height. The parser accepts a single flat box or one nested box. The verifier sees only the padded crop and the user query. It returns the probability of the first answer token `Yes` under the full vocabulary softmax.
 
-## Quick start
-
-### 1. Start the verifier
-
-Run the verifier on a GPU that is not used by the policy trainer. `server.py` listens on port `8000`.
-
-```shell
-MODEL_PATH=/path/to/Qwen3-VL-8B-Instruct \
-CUDA_VISIBLE_DEVICES=0 \
-python server.py
+```text
+area = (x2 - x1) * (y2 - y1) / 1_000_000
+reward = P(Yes | crop, query) - lambda * max(0, area - tau)
 ```
 
-`MODEL_PATH` may point to a base model or a merged checkpoint compatible with the `qwen3_vl` model type. The verifier returns a soft score based on the probability of the final `Yes` decision; the reward plugin falls back to parsing the textual answer when token log-probabilities are unavailable.
+Only the original prediction contributes to the penalty. Negative rewards are retained, and there is no additional format bonus. For the example above, a verifier probability of 0.8 gives 0.775 with the defaults.
 
-### 2. Train the policy
+| Environment variable | Default | Meaning |
+| --- | ---: | --- |
+| `REMOTEZERO_CROP_EXPAND_RATIO` | 0.15 | Fraction of box width or height added on each side before clipping to image bounds |
+| `REMOTEZERO_AREA_WEIGHT` | 0.5 | Penalty coefficient λ |
+| `REMOTEZERO_AREA_THRESHOLD` | 0.2 | Area fraction τ |
 
-Before running a recipe, edit its environment activation command and the `MODEL_NAME`, `DATA_PATH`, and `OUTPUT_DIR` variables. Also update `CUDA_VISIBLE_DEVICES`, `NPROC_PER_NODE`, and the attention implementation for your hardware.
+The coefficient and threshold retain the project defaults. Set the weight to 0 for the verifier-only ablation or the expansion ratio to 0 for strict cropping. The paper defines the reward for one valid region. This implementation assigns invalid, empty, multiple or unsupported predictions the lower bound `-lambda * (1 - tau)`, normally −0.4. Crops with aspect ratio above 200 are unsupported. Missing input data and verifier errors stop training.
 
-```shell
-# Standard GRPO-based training recipe.
-bash RemoteZero_DAPO.sh
+## Evaluation
 
-# Iterative self-evolution with the previous policy as verifier.
-bash RemoteZero_SelfEvolution.sh
+For EarthReason and DIOR-RSVG add a single normalized `bbox` array to each evaluation record. For RRSIS-D supply a `mask` path and a SAM2 checkpoint compatible with Transformers. Only the image and query enter the policy. SAM2 sees the original unpadded prediction, with no segmentation fine-tuning.
+
+```bash
+python scripts/evaluate.py --dataset data/test.jsonl \
+    --model outputs/remotezero/round-6/merged --output outputs/test_predictions.jsonl
+
+python scripts/evaluate.py --dataset data/rrsis.jsonl \
+    --model /path/to/grounding/merged --sam2 /path/to/sam2
+
+python scripts/evaluate.py --dataset outputs/test_predictions.jsonl --from-completions
 ```
 
-The paper's main configuration uses Qwen3-VL-8B-Instruct, LoRA, bf16, GRPO, four generations per prompt, and DeepSpeed ZeRO-2. The published experiments use eight GPUs; the included shell files are project-specific experiment configurations and should be adapted before use.
+Use `--mask-mode` to compare precomputed `predicted_mask` and `mask` files. Binary masks use nonzero foreground and matching dimensions. The evaluator reports the percentage of queries with IoU ≥ 0.5 (Acc@0.5 or Pr@0.5) and mean IoU. Invalid predictions stay in the denominator with IoU 0. No benchmark-specific gIoU convention is assumed.
 
-For paper-style self-evolution, use the previous round's merged policy checkpoint in two places: initialize the next policy through `MODEL_NAME`, and load the same checkpoint as the frozen verifier through `MODEL_PATH`. Keep the verifier service fixed for the whole round, then repeat with the newly trained checkpoint.
+| Results reported in the paper | Metric | Value |
+| --- | --- | ---: |
+| EarthReason, external verifier | Test Acc@0.5 | 65.05% |
+| EarthReason, sixth self-evolution round | Test Acc@0.5 | **71.29%** |
+| DIOR-RSVG, visual grounding | Pr@0.5 / mIoU | 76.0 / 68.9 |
+| RRSIS-D, predicted boxes + SAM2 | Pr@0.5 / mIoU | 75.3 / 65.4 |
 
-### 3. Optional composite verifier
+These are the paper's results. This release has been checked with CPU tests and miniature randomly initialized models. The original data, full-scale eight-GPU training and reported scores have not been independently reproduced.
 
-The composite variant presents the verifier with the full image and a highlighted padded crop side by side. Start the batch verifier and run the matching training recipe:
+## Diagnostics
 
-```shell
-MODEL_PATH=/path/to/Qwen3-VL-8B-Instruct \
-CUDA_VISIBLE_DEVICES=0 \
-python server_composite.py
+Set `REMOTEZERO_TRACE_ENABLE=1` during training to save `trace.jsonl`, predicted-box overlays, crops, verifier scores and penalties under each training output. Optional settings include `REMOTEZERO_TRACE_SAMPLE_RATE`, `REMOTEZERO_TRACE_MAX_RECORDS` and `REMOTEZERO_TRACE_DIR`.
 
-# In a second terminal, after editing the paths and GPU settings:
-bash RemoteZero_CompositeSelfEvolution.sh
+To score an individual completion outside training, start a separate verifier and then run the trace command in another terminal.
+
+```bash
+MODEL_PATH=Qwen/Qwen3-VL-8B-Instruct python server.py
 ```
 
-Useful options include `REMOTEZERO_COMPOSITE_AREA_WEIGHT`, `REMOTEZERO_COMPOSITE_AREA_THRESHOLD`, `REMOTEZERO_COMPOSITE_CROP_EXPAND_RATIO`, and `REMOTEZERO_COMPOSITE_COORD_MODE`.
-
-## Training trace
-
-Tracing is disabled by default. Enable it to save the policy completion, predicted boxes, overlay image, crops, verifier response, area penalty, and final reward as `trace.jsonl` plus image assets:
-
-```shell
-REMOTEZERO_TRACE_ENABLE=1 \
-REMOTEZERO_TRACE_DIR=outputs/remotezero_train_trace \
-REMOTEZERO_TRACE_SAMPLE_RATE=0.05 \
-REMOTEZERO_TRACE_MAX_RECORDS=200 \
-bash RemoteZero_SelfEvolution.sh
+```bash
+python scripts/visualize_remotezero_trace.py --image data/images/001.jpg \
+    --query "Where could an emergency helicopter land?" --skip-infer \
+    --completion '<answer>[250,250,750,750]</answer>' --output-dir outputs/trace
 ```
 
-When tracing is enabled and `REMOTEZERO_TRACE_SAMPLE_RATE` is omitted, the standard plugin records every eligible sample. To inspect the saved records:
-
-```shell
-python scripts/visualize_remotezero_trace.py \
-  --trace-dir outputs/remotezero_train_trace
-```
-
-For the composite recipe, use `REMOTEZERO_COMPOSITE_TRACE_ENABLE=1` and set `REMOTEZERO_COMPOSITE_TRACE_DIR` if a separate output directory is desired.
-
-## Results from the paper
-
-RemoteZero is evaluated on EarthReason using `Acc@0.5`, and on downstream spatial prediction tasks using precision/IoU metrics.
-
-| Setting | Result |
-| --- | ---: |
-| EarthReason, external verifier, test `Acc@0.5` | 65.05% |
-| EarthReason, 6th self-evolution round, test `Acc@0.5` | **71.29%** |
-| Visual grounding, `Pr@0.5` / `mIoU` | 76.0 / 68.9 |
-| Referring segmentation via RemoteZero boxes + SAM2, `Pr@0.5` / `mIoU` | 75.3 / 65.4 |
-
-The final EarthReason result surpasses the strongest supervised baseline in the paper by 3.18 percentage points without using human-provided coordinate labels for policy optimization. On a fixed training set, self-evolution improves test `Acc@0.5` from 63.19% in the first round to 71.29% in the sixth round; expanding the unlabeled query pool continues to provide gains.
-
-The current repository focuses on training, verification, reward computation, and trace inspection. Benchmark-specific evaluation data and scripts are not bundled.
-
-## Acknowledgements
-
-This project is built on [ms-swift](https://github.com/modelscope/ms-swift), [Qwen-VL](https://github.com/QwenLM/Qwen3-VL), GRPO, LoRA, and DeepSpeed. We thank the authors of [RemoteSAM](https://github.com/1e12Leon/RemoteSAM) and the EarthReason benchmark for their contributions to remote sensing visual reasoning.
+Run the unit tests with `python -m unittest discover -s tests -v`. The lightweight tests require Pillow and requests. Tests for Torch, FastAPI and SAM2 run when their dependencies are installed. In a training environment, `python -m tests.smoke_cpu` runs two offline GRPO updates, a LoRA merge and inference with a tiny random model and a constrained test vocabulary.
 
 ## Citation
 
-If you find RemoteZero useful, please cite:
-
 ```bibtex
-@article{yao2026remotezero,
-  title   = {RemoteZero: Geospatial Reasoning with Zero Labels},
-  author  = {Liang Yao and Fan Liu and Shengxiang Xu and Chuanyi Zhang and Rui Min and Shimin Di and Yuhui Zheng},
-  year    = {2026}
+@inproceedings{yao2027remotezero,
+  title     = {RemoteZero: Geospatial Reasoning with Zero Labels},
+  author    = {Liang Yao and Fan Liu and Shengxiang Xu and Chuanyi Zhang and Rui Min and Shimin Di and Yuhui Zheng},
+  booktitle = {Proceedings of the AAAI Conference on Artificial Intelligence},
+  year      = {2027}
 }
 ```
 
-## Contact
+## Acknowledgements
 
-For questions or collaboration, please contact [yaoliang@hhu.edu.cn](mailto:yaoliang@hhu.edu.cn).
+RemoteZero builds on [ms-swift](https://github.com/modelscope/ms-swift), [Qwen-VL](https://github.com/QwenLM/Qwen3-VL), GRPO and LoRA. We thank the authors of [RemoteSAM](https://github.com/1e12Leon/RemoteSAM) and EarthReason.
+
+Contact [Liang Yao](mailto:yaoliang@hhu.edu.cn) for questions about the project.

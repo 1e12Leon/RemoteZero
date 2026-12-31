@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 import argparse
-import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -11,35 +11,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from custom.remotezero_trace import (  # noqa: E402
-    DEFAULT_VERIFIER_URL,
     RemoteZeroTraceProcessor,
     TraceWriter,
     extract_image_path,
     extract_query,
 )
-
-
-def load_json_rows(path: Path) -> List[Dict[str, Any]]:
-    if path.suffix.lower() == ".jsonl":
-        rows = []
-        with path.open("r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    rows.append(json.loads(line))
-        return rows
-
-    with path.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    if isinstance(data, list):
-        return [row for row in data if isinstance(row, dict)]
-    if isinstance(data, dict):
-        for key in ("data", "samples", "examples"):
-            value = data.get(key)
-            if isinstance(value, list):
-                return [row for row in value if isinstance(row, dict)]
-        return [data]
-    raise ValueError(f"Unsupported dataset JSON shape: {path}")
+from scripts.data import load_json_rows
 
 
 def parse_indices(raw: str) -> Optional[List[int]]:
@@ -73,32 +50,24 @@ def get_completion_from_row(row: Dict[str, Any], completion_field: str) -> str:
     value = row.get(completion_field)
     if isinstance(value, str):
         return value
-    for key in ("completion", "response", "answer", "output"):
-        value = row.get(key)
-        if isinstance(value, str):
-            return value
-    return ""
+    raise ValueError(f"Missing completion field {completion_field!r}")
 
 
 class PolicyInferencer:
     def __init__(self, model: str, model_type: Optional[str], max_tokens: int, temperature: float) -> None:
+        os.environ.update(MAX_PIXELS="802816", IMAGE_MAX_TOKEN_NUM="784")
         from swift import RequestConfig, TransformersEngine
 
-        kwargs = {"model": model}
-        if model_type:
-            kwargs["model_type"] = model_type
-        try:
-            self.engine = TransformersEngine(**kwargs)
-        except TypeError:
-            fallback_kwargs = {"model_id_or_path": model}
-            if model_type:
-                fallback_kwargs["model_type"] = model_type
-            self.engine = TransformersEngine(**fallback_kwargs)
+        self.engine = TransformersEngine(model=model, model_type=model_type or "qwen3_vl", use_hf=True)
+        self.system = (REPO_ROOT / "prompt.txt").read_text(encoding="utf-8")
         self.request_config = RequestConfig(max_tokens=max_tokens, temperature=temperature)
 
     def infer(self, image_path: str, query: str) -> str:
         input_data = {
-            "messages": [{"role": "user", "content": query}],
+            "messages": [
+                {"role": "system", "content": self.system},
+                {"role": "user", "content": "<image>" + query},
+            ],
             "images": [image_path],
         }
         response_list = self.engine.infer([input_data], self.request_config)
@@ -121,13 +90,14 @@ def make_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--completion-field", default="completion", help="Field used with --skip-infer.")
     parser.add_argument("--completion", default="", help="Inline completion used with --skip-infer for one image.")
     parser.add_argument("--skip-infer", action="store_true", help="Use existing completions instead of loading policy.")
-    parser.add_argument("--verifier-url", default=DEFAULT_VERIFIER_URL, help="Verifier service URL.")
+    parser.add_argument("--verifier-url", help="Override REMOTEZERO_VERIFIER_URL.")
     parser.add_argument("--output-dir", required=True, help="Directory for trace.jsonl and image assets.")
     parser.add_argument("--timeout", type=int, default=120, help="Verifier request timeout in seconds.")
-    parser.add_argument("--max-tokens", type=int, default=2048, help="Policy generation max tokens.")
+    parser.add_argument("--max-tokens", type=int, default=512, help="Policy generation max tokens.")
     parser.add_argument("--temperature", type=float, default=0.0, help="Policy generation temperature.")
-    parser.add_argument("--area-penalty-weight", type=float, default=0.5)
-    parser.add_argument("--area-penalty-threshold", type=float, default=0.2)
+    parser.add_argument("--area-penalty-weight", type=float)
+    parser.add_argument("--area-penalty-threshold", type=float)
+    parser.add_argument("--crop-expand-ratio", type=float)
     return parser
 
 
@@ -152,7 +122,7 @@ def main() -> None:
     processor = RemoteZeroTraceProcessor(
         verifier_url=args.verifier_url,
         timeout=args.timeout,
-        temp_dir=str(Path(args.output_dir) / "tmp_verify"),
+        crop_expand_ratio=args.crop_expand_ratio,
         area_penalty_weight=args.area_penalty_weight,
         area_penalty_threshold=args.area_penalty_threshold,
         trace_writer=writer,
@@ -167,11 +137,10 @@ def main() -> None:
     processed = 0
     for idx, row in enumerate(rows):
         image_path = extract_image_path(row)
-        query = args.query or extract_query(row)
-        completion = get_completion_from_row(row, args.completion_field) if args.skip_infer else ""
-        if args.skip_infer and args.completion:
-            completion = args.completion
-        if not args.skip_infer and inferencer is not None:
+        query = extract_query({"query": args.query} if args.query else row)
+        if args.skip_infer:
+            completion = args.completion or get_completion_from_row(row, args.completion_field)
+        else:
             completion = inferencer.infer(image_path, query)
 
         sample_id = row.get("sample_id") or row.get("id") or row.get("image_id") or idx
