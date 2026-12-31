@@ -1,10 +1,10 @@
 # RemoteZero 论文实现
 
-[English](README.md) · [探索分支](https://github.com/1e12Leon/RemoteZero/tree/experiments)
+[English](README.md) · [其他尝试](https://github.com/1e12Leon/RemoteZero/tree/other-attempts)
 
 RemoteZero 根据遥感图像和用户问题定位满足需求的区域。例如，用户询问哪里适合紧急医疗转运，模型需要从图中找到直升机停机坪。策略模型生成一个候选框，冻结的验证模型判断裁剪图能否满足用户需求，GRPO 使用验证分数和面积惩罚更新策略。训练奖励不依赖人工标注框。
 
-`main` 对应论文第 3 节的方法、第 4.1 节的训练配置和表 3 的 15% 外扩设置。原有 SAPO、拼接视图验证器、其他奖励实验以及旧版 Swift 源码保存在 `experiments`。仓库不包含训练数据、原始实验日志或论文权重。
+`main` 对应论文第 3 节的方法、第 4.1 节的训练配置和表 3 的 15% 外扩设置。原有 SAPO、拼接视图验证器、其他奖励实验以及旧版 Swift 源码保存在 `other-attempts`。仓库不包含训练数据、原始实验日志或论文权重。
 
 ## 安装与快速检查
 

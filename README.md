@@ -21,11 +21,11 @@ Yuhui Zheng (郑钰辉)<sup>4</sup>
 
 </div>
 
-[中文说明](README_CN.md) · [Exploratory implementations](https://github.com/1e12Leon/RemoteZero/tree/experiments)
+[中文说明](README_CN.md) · [Other attempts](https://github.com/1e12Leon/RemoteZero/tree/other-attempts)
 
 RemoteZero learns to locate a region in an Earth observation image using only the image and a user query. For example, a question about emergency evacuation may require finding a helipad without naming it. A policy proposes a box, a frozen verifier scores the crop against the query, and GRPO updates the policy.
 
-This branch implements the objective in equations (5)–(9), the training settings in §4.1 and the 15% padding configuration in Table 3. The [experiments branch](https://github.com/1e12Leon/RemoteZero/tree/experiments) preserves the earlier SAPO and composite-view recipes. Datasets and trained weights are not included.
+This branch implements the objective in equations (5)–(9), the training settings in §4.1 and the 15% padding configuration in Table 3. The [other-attempts branch](https://github.com/1e12Leon/RemoteZero/tree/other-attempts) preserves the earlier SAPO and composite-view recipes. Datasets and trained weights are not included.
 
 ## Installation
 
