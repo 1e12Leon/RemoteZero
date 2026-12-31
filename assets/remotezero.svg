@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 208" width="1100" height="208" role="img" aria-labelledby="title">
+  <title id="title">RemoteZero: Geospatial Reasoning with Zero Labels · AAAI 2027</title>
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif }
+      .back { fill: #fff }
+      .ink { fill: #161626 }
+      .venue { fill: #6941de }
+      .lines { stroke: #8268ed; opacity: .18 }
+      @media (prefers-color-scheme: dark) {
+        .back { fill: #0d1117 }
+        .ink { fill: #f4f2ff }
+        .venue { fill: #b8a8ff }
+        .lines { stroke: #a18aff; opacity: .27 }
+        #start { stop-color: #9386ff }
+        #end { stop-color: #cb9aff }
+      }
+    </style>
+    <linearGradient id="violet" x2="1" y2=".45">
+      <stop id="start" stop-color="#4f3de9"/>
+      <stop id="end" offset="1" stop-color="#9851fa"/>
+    </linearGradient>
+    <linearGradient id="fade" x2="1" y2="0">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".08" stop-color="white"/>
+      <stop offset=".28" stop-color="white" stop-opacity="0"/>
+      <stop offset=".72" stop-color="white" stop-opacity="0"/>
+      <stop offset=".92" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity="0"/>
+    </linearGradient>
+    <mask id="side"><rect width="1100" height="208" fill="url(#fade)"/></mask>
+    <path id="contour" d="M-20 58 C55 64 57 149 162 113 S264 10 351 44 S426 150 536 102 S703 121 779 91 S856 39 930 102 S1059 88 1130 49"/>
+  </defs>
+  <rect class="back" width="1100" height="208" rx="20"/>
+  <g mask="url(#side)" fill="none" stroke-width="1.2">
+    <g class="lines">
+      <use href="#contour" transform="translate(0 -26) skewX(-11.2)"/>
+      <use href="#contour" transform="translate(0 -21.5) skewX(-9.799999999999999)"/>
+      <use href="#contour" transform="translate(0 -17) skewX(-8.399999999999999)"/>
+      <use href="#contour" transform="translate(0 -12.5) skewX(-7)"/>
+      <use href="#contour" transform="translate(0 -8) skewX(-5.6)"/>
+      <use href="#contour" transform="translate(0 -3.5) skewX(-4.199999999999999)"/>
+      <use href="#contour" transform="translate(0 1) skewX(-2.8)"/>
+      <use href="#contour" transform="translate(0 5.5) skewX(-1.4)"/>
+      <use href="#contour" transform="translate(0 10) skewX(0)"/>
+      <use href="#contour" transform="translate(0 14.5) skewX(1.4)"/>
+      <use href="#contour" transform="translate(0 19) skewX(2.8)"/>
+      <use href="#contour" transform="translate(0 23.5) skewX(4.199999999999999)"/>
+      <use href="#contour" transform="translate(0 28) skewX(5.6)"/>
+      <use href="#contour" transform="translate(0 32.5) skewX(7)"/>
+      <use href="#contour" transform="translate(0 37) skewX(8.399999999999999)"/>
+      <use href="#contour" transform="translate(0 41.5) skewX(9.799999999999999)"/>
+      <use href="#contour" transform="translate(0 46) skewX(11.2)"/>
+    </g>
+  </g>
+  <g text-anchor="middle">
+    <text class="venue" x="552" y="29" font-size="18" font-weight="700" letter-spacing="3.5">AAAI 2027</text>
+    <text class="ink" x="548" y="126" font-size="102" letter-spacing="-3" font-weight="700">Remote<tspan fill="url(#violet)" dx="3">Zero</tspan></text>
+    <text class="ink" x="550" y="183" font-size="37" font-weight="500" letter-spacing="-.6">Geospatial Reasoning with Zero Labels</text>
+  </g>
+</svg>

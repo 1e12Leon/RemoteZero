@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150" height="44" viewBox="0 0 150 44">
+  <title>Quick start</title>
+  <rect x=".5" y=".5" width="149" height="43" rx="21.5" fill="#6642e9" stroke="#8465f6"/>
+  <g transform="translate(18 12) scale(.833)" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m4 5 7 7-7 7m9-1h8"/></g>
+  <text x="47" y="27.5" fill="white" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" font-size="16">Quick start</text>
+</svg>

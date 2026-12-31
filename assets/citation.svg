@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="122" height="44" viewBox="0 0 122 44">
+  <title>Citation</title>
+  <rect x=".5" y=".5" width="121" height="43" rx="21.5" fill="#1b1c29" stroke="#484956"/>
+  <g transform="translate(18 12) scale(.833)" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7C3 5 4 4 6 4h4v8c0 4-2 7-6 8M3 7v5h7M14 7c0-2 1-3 3-3h4v8c0 4-2 7-6 8M14 7v5h7"/></g>
+  <text x="47" y="27.5" fill="white" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" font-size="16">Citation</text>
+</svg>

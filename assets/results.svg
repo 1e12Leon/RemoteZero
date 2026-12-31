@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="121" height="44" viewBox="0 0 121 44">
+  <title>Results</title>
+  <rect x=".5" y=".5" width="120" height="43" rx="21.5" fill="#1b1c29" stroke="#484956"/>
+  <g transform="translate(18 12) scale(.833)" fill="none" stroke="white" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v17h18M7 15l4-5 4 2 5-7M15 5h5v5"/></g>
+  <text x="47" y="27.5" fill="white" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-weight="600" font-size="16">Results</text>
+</svg>
