@@ -113,8 +113,7 @@ The paper reports the scores above. This repository includes code and CPU tests.
 
 ## Acknowledgements
 
-RemoteZero builds on [ms-swift](https://github.com/modelscope/ms-swift), [Qwen-VL](https://github.com/QwenLM/Qwen3-VL), GRPO and LoRA. We thank the authors of [RemoteSAM](https://github.com/1e12Leon/RemoteSAM) and EarthReason.
+RemoteZero builds on [ms-swift](https://github.com/modelscope/ms-swift), [Qwen-VL](https://github.com/QwenLM/Qwen3-VL), GRPO and LoRA. We thank the authors of EarthReason.
 
 Contact [Liang Yao](mailto:yaoliang@hhu.edu.cn) for questions about the project.
 
-For alternative training recipes, see [Other attempts](https://github.com/1e12Leon/RemoteZero/tree/other-attempts).
